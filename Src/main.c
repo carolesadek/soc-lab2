@@ -80,6 +80,12 @@ static uint8_t line_ready_buffer[LINE_BUFFER_SIZE]; // Stable buffer for main
 // Audio buffer
 int16_t buffer_audio[2 * AUDIO_BUFFER_LENGTH];
 
+// [PWM] current settings
+//not volatile because they are only used in the main loop
+static uint32_t pwm_period_ticks = 10000; // 1 tick = 0.1 ms, so 1 s = 1 Hz
+static uint32_t pwm_duty_percent = 50; // Percentage of the period with the LED ON
+static uint8_t  pwm_is_on        = 0; // 1 = ON part of the period, 0 = OFF part
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -88,6 +94,9 @@ void SystemClock_Config(void);
 
 // Interrupt handlers
 void handle_new_line();
+
+// [PWM] handler for the TIM10 flag
+void handle_timer10();
 
 // Commands
 void go_to_stop();
@@ -141,6 +150,8 @@ int main(void)
   MX_TIM11_Init();
   /* USER CODE BEGIN 2 */
 
+  // [PWM] start TIM10 with its update interrupt
+    HAL_TIM_Base_Start_IT(&htim10);
 
   /* USER CODE END 2 */
 
@@ -160,6 +171,12 @@ int main(void)
     {
       isr_flags &= ~ISR_FLAG_RX;
       handle_new_line();
+    }
+    // [PWM] when TIM10 expires switch the LED between ON and OFF
+    if (isr_flags & ISR_FLAG_TIM10)
+    {
+      isr_flags &= ~ISR_FLAG_TIM10;
+      handle_timer10();
     }
     /* USER CODE END WHILE */
 
@@ -326,6 +343,28 @@ void go_to_stop()
   MX_I2S3_Init();
 
   init_codec_and_play();
+}
+/**
+* @brief [PWM] called by the HAL when a timer reaches ARR (interrupt context)
+*        It only sets a flag
+*/
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim){
+  if (htim -> Instance == TIM10){
+    isr_flags |= ISR_FLAG_TIM10;
+  }
+}
+/**
+* @brief [PWM] switch the LED between ON and OFF, and load how long the new state lasts
+*/
+void handle_timer10(){
+  uint32_t on_ticks = pwm_period_ticks * pwm_duty_percent / 100;
+  uint32_t off_ticks = pwm_period_ticks - on_ticks;
+  pwm_is_on = !pwm_is_on;
+
+  //the timer counts from 0 to ARR included
+  //N ticks need ARR=N-1
+  __HAL_TIM_SET_AUTORELOAD(&htim10, (pwm_is_on ? on_ticks : off_ticks) -1);
+  HAL_GPIO_WritePin(LED_BLINK_GPIO_Port, LED_BLINK_Pin, pwm_is_on ? GPIO_PIN_SET : GPIO_PIN_RESET);
 }
 
 /* USER CODE END 4 */
