@@ -83,8 +83,12 @@ int16_t buffer_audio[2 * AUDIO_BUFFER_LENGTH];
 // [PWM] current settings
 //not volatile because they are only used in the main loop
 static uint32_t pwm_period_ticks = 10000; // 1 tick = 0.1 ms, so 1 s = 1 Hz
-static uint32_t pwm_duty_percent = 50; // Percentage of the period with the LED ON
+static uint32_t pwm_duty_percent = 50; // percentage of the period with the LED ON
 static uint8_t  pwm_is_on        = 0; // 1 = ON part of the period, 0 = OFF part
+
+// [PWM] periods in ticks: slow 1 Hz, medium 2 Hz, fast 4 Hz
+static const uint32_t PWM_PERIODS[] = {10000, 5000, 2500};
+static uint8_t pwm_freq_index = 0; // position in PWM_PERIODS, start with slow
 
 /* USER CODE END PV */
 
@@ -100,6 +104,7 @@ void handle_timer10();
 
 // Commands
 void go_to_stop();
+void change_freq(); // [PWM] go to the next frequency
 
 // Helper functions
 void init_codec_and_play();
@@ -286,7 +291,7 @@ void handle_new_line()
 {
   if (memcmp(line_ready_buffer, COMMAND_CHANGE_FREQ, sizeof(COMMAND_CHANGE_FREQ)) == 0)
   {
-    // change_freq();
+    change_freq(); //[PWM] previously commented out
   }
 
   else if (memcmp(line_ready_buffer, COMMAND_STOP, sizeof(COMMAND_STOP)) == 0)
@@ -365,6 +370,24 @@ void handle_timer10(){
   //N ticks need ARR=N-1
   __HAL_TIM_SET_AUTORELOAD(&htim10, (pwm_is_on ? on_ticks : off_ticks) -1);
   HAL_GPIO_WritePin(LED_BLINK_GPIO_Port, LED_BLINK_Pin, pwm_is_on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
+
+/**
+* @brief [PWM] go to the next frequency: slow -> medium -> fast -> slow...
+*/
+void change_freq()
+{
+  if (pwm_freq_index == 0) { // slow -> medium
+    pwm_freq_index = 1;
+  }
+  else if (pwm_freq_index == 1) { // medium -> fast
+    pwm_freq_index = 2;
+  }
+  else { // fast -> slow
+    pwm_freq_index = 0;
+  }
+  // handle_timer10 uses the new period to compute the next ARR
+  pwm_period_ticks = PWM_PERIODS[pwm_freq_index];
 }
 
 /* USER CODE END 4 */
