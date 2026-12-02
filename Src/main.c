@@ -73,6 +73,7 @@ volatile uint8_t isr_flags = 0;
 // Commands that we will receive from the PC
 const uint8_t COMMAND_CHANGE_FREQ[] = "changefreq"; // Change the frequency
 const uint8_t COMMAND_STOP[]        = "stop"; // Go to stop mode
+const uint8_t COMMAND_CHANGE_DUTY[] = "changedut"; // [PWM] change the duty cycle
 
 // Buffer for command
 static uint8_t line_ready_buffer[LINE_BUFFER_SIZE]; // Stable buffer for main
@@ -89,7 +90,9 @@ static uint8_t  pwm_is_on        = 0; // 1 = ON part of the period, 0 = OFF part
 // [PWM] periods in ticks: slow 1 Hz, medium 2 Hz, fast 4 Hz
 static const uint32_t PWM_PERIODS[] = {10000, 5000, 2500};
 static uint8_t pwm_freq_index = 0; // position in PWM_PERIODS, start with slow
-
+// [PWM] duty cycles in percent
+static const uint32_t PWM_DUTIES[] = {25, 50, 75};
+static uint8_t pwm_duty_index = 1; // position in PWM_DUTIES, start with 50%
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -105,7 +108,7 @@ void handle_timer10();
 // Commands
 void go_to_stop();
 void change_freq(); // [PWM] go to the next frequency
-
+void change_duty(); // [PWM] go to the next duty cycle
 // Helper functions
 void init_codec_and_play();
 
@@ -293,7 +296,11 @@ void handle_new_line()
   {
     change_freq(); //[PWM] previously commented out
   }
-
+  // [PWM] go to the next duty cycle
+  else if (memcmp(line_ready_buffer, COMMAND_CHANGE_DUTY, sizeof(COMMAND_CHANGE_DUTY)) == 0)
+  {
+    change_duty();
+  }
   else if (memcmp(line_ready_buffer, COMMAND_STOP, sizeof(COMMAND_STOP)) == 0)
   {
     go_to_stop();
@@ -388,6 +395,23 @@ void change_freq()
   }
   // handle_timer10 uses the new period to compute the next ARR
   pwm_period_ticks = PWM_PERIODS[pwm_freq_index];
+}
+/**
+* @brief [PWM] go to the next duty cycle: 50% -> 75% -> 25% -> 50%...
+*/
+void change_duty()
+{
+  if (pwm_duty_index == 0) { //25% -> 50%
+    pwm_duty_index = 1;
+  }
+  else if (pwm_duty_index == 1) { //50% -> 75%
+    pwm_duty_index = 2;
+  }
+  else { //75% -> 25%
+    pwm_duty_index = 0;
+  }
+  // handle_timer10 uses the new duty cycle to compute the next ARR
+  pwm_duty_percent = PWM_DUTIES[pwm_duty_index];
 }
 
 /* USER CODE END 4 */
