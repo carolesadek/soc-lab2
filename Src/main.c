@@ -31,6 +31,7 @@
 #include "usbd_cdc_if.h"
 #include "cs43l22.h"
 #include "math.h"
+#include <stdlib.h> // [ACC] abs() for the accelerometer values
 
 #include "stm32f4_discovery.h"
 #include "stm32f4_discovery_accelerometer.h"
@@ -64,7 +65,7 @@
 /* USER CODE BEGIN PV */
 const uint8_t ISR_FLAG_RX    = 0x01;  // Received data
 const uint8_t ISR_FLAG_TIM10 = 0x02;  // Timer 10 Period elapsed
-const uint8_t ISR_FLAG_TIM11 = 0x04;  // Timer 10 Period elapsed
+const uint8_t ISR_FLAG_TIM11 = 0x04;  // [ACC] Timer 11 period elapsed
 const uint8_t ISR_FLAG_BUTTON = 0x08; // [LED] user button pressed or released
 
 // This is the only variable that we will modify both in the ISR and in the main loop
@@ -80,6 +81,8 @@ const uint8_t COMMAND_LED_MAN[] = "ledman"; // [LED] LED_BLINK in manual mode
 const uint8_t COMMAND_LED_ON[]  = "ledon";  // [LED] turn LED_BLINK ON
 const uint8_t COMMAND_LED_OFF[] = "ledoff"; // [LED] turn LED_BLINK OFF
 const uint8_t COMMAND_PWM_MAN[] = "pwmman"; // [PWMMAN] set the PWM period with the button
+const uint8_t COMMAND_ACC_ON[]  = "accon";  // [ACC] start the accelerometer readings
+const uint8_t COMMAND_ACC_OFF[] = "accoff"; // [ACC] stop the readings and LEDs off
 // Buffer for command
 static uint8_t line_ready_buffer[LINE_BUFFER_SIZE]; // Stable buffer for main
 
@@ -116,6 +119,10 @@ static uint8_t pwmman_measuring = 0; // 1 while the button is held and TIM2 coun
 // [PWMMAN] limits in ticks (0.1 ms): 0.125 s (8 Hz) to 2 s (0.5 Hz)
 const uint32_t PWMMAN_MIN_TICKS = 1250;
 const uint32_t PWMMAN_MAX_TICKS = 20000;
+
+// [ACC] accelerometer read every 10 ms with TIM11
+static uint8_t acc_ready   = 0; // 1 if the sensor answered at startup
+static uint8_t acc_enabled = 0; // 1 between accon and accoff
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -139,6 +146,11 @@ void handle_button();
 void set_manual_led(uint8_t on);
 void send_text(const char *text);
 void pwmman_button(uint8_t pressed); // [PWMMAN] measure the press time with TIM2
+// [ACC] accelerometer
+void acc_start();
+void acc_stop();
+void handle_timer11();
+void set_acc_leds(uint8_t x_on, uint8_t y_on, uint8_t z_on);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -188,6 +200,10 @@ int main(void)
   // [PWM] start TIM10 with its update interrupt
     HAL_TIM_Base_Start_IT(&htim10);
 
+  // [ACC] driver sets up the sensor then we start reading it every 10 ms
+  acc_ready = (BSP_ACCELERO_Init() == ACCELERO_OK);
+  acc_start();
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -207,7 +223,7 @@ int main(void)
       isr_flags &= ~ISR_FLAG_RX;
       handle_new_line();
     }
-    // [PWM] when TIM10 expires switch the LED between ON and OFF
+    // [PWM] when TIM10 reaches ARR switch the LED between ON and OFF
     if (isr_flags & ISR_FLAG_TIM10)
     {
       isr_flags &= ~ISR_FLAG_TIM10;
@@ -218,6 +234,12 @@ int main(void)
     {
       isr_flags &= ~ISR_FLAG_BUTTON;
       handle_button();
+    }
+    // [ACC] every 10 ms TIM11 reaches ARR: read the accelerometer and update the 3 LEDs
+    if (isr_flags & ISR_FLAG_TIM11)
+    {
+      isr_flags &= ~ISR_FLAG_TIM11;
+      handle_timer11();
     }
     /* USER CODE END WHILE */
 
@@ -371,6 +393,21 @@ void handle_new_line()
     pwmman_waiting = 1;
     send_text("hold the user button, the press time becomes the PWM period\r\n");
   }
+  // [ACC] start the readings every 10 ms
+  else if (memcmp(line_ready_buffer, COMMAND_ACC_ON, sizeof(COMMAND_ACC_ON)) == 0)
+  {
+    if (acc_ready) {
+      acc_start();
+    }
+    else {
+      send_text("accelerometer not found\r\n");
+    }
+  }
+  // [ACC] stop the readings and turn the 3 LEDs off
+  else if (memcmp(line_ready_buffer, COMMAND_ACC_OFF, sizeof(COMMAND_ACC_OFF)) == 0)
+  {
+    acc_stop();
+  }
   else if (memcmp(line_ready_buffer, COMMAND_STOP, sizeof(COMMAND_STOP)) == 0)
   {
     go_to_stop();
@@ -427,12 +464,16 @@ void go_to_stop()
   init_codec_and_play();
 }
 /**
-* @brief [PWM] called by the HAL when a timer reaches ARR (interrupt context)
-*        It only sets a flag
+* @brief [PWM] [ACC] called by the HAL when a timer reaches ARR (interrupt context)
+*        it only sets the flag of that timer
 */
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim){
   if (htim -> Instance == TIM10){
     isr_flags |= ISR_FLAG_TIM10;
+  }
+  // [ACC] 10 ms elapsed, time to read the accelerometer
+  else if (htim -> Instance == TIM11){
+    isr_flags |= ISR_FLAG_TIM11;
   }
 }
 /**
@@ -574,6 +615,67 @@ void pwmman_button(uint8_t pressed)
     pwm_period_ticks = ticks;
     send_text("new PWM period set\r\n");
   }
+}
+/**
+* @brief [ACC] start TIM11: from now on the accelerometer is read every 10 ms
+*/
+void acc_start()
+{
+  // the sensor did not answer at startup: nothing to read
+  if (!acc_ready) {
+    return;
+  }
+  acc_enabled = 1;
+  HAL_TIM_Base_Start_IT(&htim11);
+}
+
+/**
+* @brief [ACC] stop TIM11 and turn the 3 accelerometer LEDs off
+*/
+void acc_stop()
+{
+  acc_enabled = 0;
+  HAL_TIM_Base_Stop_IT(&htim11);
+  //drop a reading that may already be waiting in the flags
+  isr_flags &= ~ISR_FLAG_TIM11;
+  set_acc_leds(0, 0, 0);
+}
+
+/**
+* @brief [ACC] read X, Y, Z and light only the LED of the axis with the largest absolute value
+*/
+void handle_timer11()
+{
+  int16_t xyz[3];
+  BSP_ACCELERO_GetXYZ(xyz);
+
+  // absolute values, abs() works on 32-bit int so -32768 becomes 32768 without overflow
+  int32_t abs_x = abs(xyz[0]);
+  int32_t abs_y = abs(xyz[1]);
+  int32_t abs_z = abs(xyz[2]);
+
+  if (abs_x == 0 && abs_y == 0 && abs_z == 0) {
+    set_acc_leds(0, 0, 0); // all zero: all LEDs off
+  }
+  else if (abs_x >= abs_y && abs_x >= abs_z) {
+    set_acc_leds(1, 0, 0); // X is the largest
+  }
+  else if (abs_y >= abs_z) {
+    set_acc_leds(0, 1, 0); // Y is the largest
+  }
+  else {
+    set_acc_leds(0, 0, 1); // Z is the largest
+  }
+}
+
+/**
+* @brief [ACC] set the 3 accelerometer LEDs: X green, Y orange, Z red
+*/
+void set_acc_leds(uint8_t x_on, uint8_t y_on, uint8_t z_on)
+{
+  HAL_GPIO_WritePin(LED_ACC_X_GPIO_Port, LED_ACC_X_Pin, x_on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(LED_ACC_Y_GPIO_Port, LED_ACC_Y_Pin, y_on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(LED_ACC_Z_GPIO_Port, LED_ACC_Z_Pin, z_on ? GPIO_PIN_SET : GPIO_PIN_RESET);
 }
 /* USER CODE END 4 */
 
