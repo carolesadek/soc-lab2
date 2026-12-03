@@ -65,6 +65,7 @@
 const uint8_t ISR_FLAG_RX    = 0x01;  // Received data
 const uint8_t ISR_FLAG_TIM10 = 0x02;  // Timer 10 Period elapsed
 const uint8_t ISR_FLAG_TIM11 = 0x04;  // Timer 10 Period elapsed
+const uint8_t ISR_FLAG_BUTTON = 0x08; // [LED] user button pressed or released
 
 // This is the only variable that we will modify both in the ISR and in the main loop
 // It has to be declared volatile to prevent the compiler from optimizing it out.
@@ -74,7 +75,10 @@ volatile uint8_t isr_flags = 0;
 const uint8_t COMMAND_CHANGE_FREQ[] = "changefreq"; // Change the frequency
 const uint8_t COMMAND_STOP[]        = "stop"; // Go to stop mode
 const uint8_t COMMAND_CHANGE_DUTY[] = "changedut"; // [PWM] change the duty cycle
-
+const uint8_t COMMAND_LED_PWM[] = "ledpwm"; // [LED] LED_BLINK follows the PWM
+const uint8_t COMMAND_LED_MAN[] = "ledman"; // [LED] LED_BLINK in manual mode
+const uint8_t COMMAND_LED_ON[]  = "ledon";  // [LED] turn LED_BLINK ON
+const uint8_t COMMAND_LED_OFF[] = "ledoff"; // [LED] turn LED_BLINK OFF
 // Buffer for command
 static uint8_t line_ready_buffer[LINE_BUFFER_SIZE]; // Stable buffer for main
 
@@ -93,6 +97,17 @@ static uint8_t pwm_freq_index = 0; // position in PWM_PERIODS, start with slow
 // [PWM] duty cycles in percent
 static const uint32_t PWM_DUTIES[] = {25, 50, 75};
 static uint8_t pwm_duty_index = 1; // position in PWM_DUTIES, start with 50%
+
+// [LED] who controls LED_BLINK: the PWM or the user (commands and button)
+const uint8_t LED_MODE_PWM = 0;
+const uint8_t LED_MODE_MANUAL = 1;
+static uint8_t led_mode = 0; // start in PWM mode
+static uint8_t led_manual_on = 0; // LED_BLINK state in manual mode
+
+// [LED] button state to ignore the bounces
+const uint32_t BUTTON_DEBOUNCE_MS = 30;
+static uint8_t  button_pressed        = 0;
+static uint32_t button_last_change_ms = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -111,7 +126,10 @@ void change_freq(); // [PWM] go to the next frequency
 void change_duty(); // [PWM] go to the next duty cycle
 // Helper functions
 void init_codec_and_play();
-
+// [LED] button and LED_BLINK modes
+void handle_button();
+void set_manual_led(uint8_t on);
+void send_text(const char *text);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -185,6 +203,12 @@ int main(void)
     {
       isr_flags &= ~ISR_FLAG_TIM10;
       handle_timer10();
+    }
+    // [LED] user button pressed or released
+    if (isr_flags & ISR_FLAG_BUTTON)
+    {
+      isr_flags &= ~ISR_FLAG_BUTTON;
+      handle_button();
     }
     /* USER CODE END WHILE */
 
@@ -301,6 +325,37 @@ void handle_new_line()
   {
     change_duty();
   }
+    // [LED] LED_BLINK follows the PWM again
+  else if (memcmp(line_ready_buffer, COMMAND_LED_PWM, sizeof(COMMAND_LED_PWM)) == 0)
+  {
+    led_mode = LED_MODE_PWM;
+  }
+  // [LED] LED_BLINK controlled by commands and button(it starts OFF)
+  else if (memcmp(line_ready_buffer, COMMAND_LED_MAN, sizeof(COMMAND_LED_MAN)) == 0)
+  {
+    led_mode = LED_MODE_MANUAL;
+    set_manual_led(0);
+  }
+  // [LED] turn LED_BLINK ON (only in manual mode)
+  else if (memcmp(line_ready_buffer, COMMAND_LED_ON, sizeof(COMMAND_LED_ON)) == 0)
+  {
+    if (led_mode == LED_MODE_MANUAL) {
+      set_manual_led(1);
+    }
+    else {
+      send_text("ledon needs manual mode, send ledman first\r\n");
+    }
+  }
+  // [LED] turn LED_BLINK OFF (only in manual mode)
+  else if (memcmp(line_ready_buffer, COMMAND_LED_OFF, sizeof(COMMAND_LED_OFF)) == 0)
+  {
+    if (led_mode == LED_MODE_MANUAL) {
+      set_manual_led(0);
+    }
+    else {
+      send_text("ledoff needs manual mode, send ledman first\r\n");
+    }
+  }
   else if (memcmp(line_ready_buffer, COMMAND_STOP, sizeof(COMMAND_STOP)) == 0)
   {
     go_to_stop();
@@ -379,7 +434,10 @@ void handle_timer10(){
     // [PWM] restart the count from 0: if the main loop was late, the counter
   // could already be past the new ARR and would run to 65535 (about 6.5 s)
   __HAL_TIM_SET_COUNTER(&htim10, 0);
-  HAL_GPIO_WritePin(LED_BLINK_GPIO_Port, LED_BLINK_Pin, pwm_is_on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    // [LED] in manual mode the timer keeps running but does not touch the LED
+  if (led_mode == LED_MODE_PWM) {
+    HAL_GPIO_WritePin(LED_BLINK_GPIO_Port, LED_BLINK_Pin, pwm_is_on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+  }
 }
 
 /**
@@ -416,7 +474,56 @@ void change_duty()
   // handle_timer10 uses the new duty cycle to compute the next ARR
   pwm_duty_percent = PWM_DUTIES[pwm_duty_index];
 }
+/**
+* @brief [LED] called by the HAL on each edge of an EXTI pin
+*        it only sets a flag
+*/
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+{
+  if (GPIO_Pin == USER_BUTTON_Pin) {
+    isr_flags |= ISR_FLAG_BUTTON;
+  }
+}
+/**
+* @brief [LED] button pressed or released: filter the bounces, then act on a press
+*/
+void handle_button()
+{
+  // the button pulls PA0 high while it is pressed
+  uint8_t pressed = (HAL_GPIO_ReadPin(USER_BUTTON_GPIO_Port, USER_BUTTON_Pin) == GPIO_PIN_SET);
 
+  // same level as before pressing: the edge was a bounce
+  if (pressed == button_pressed) {
+    return;
+  }
+  // still bouncing
+  if (HAL_GetTick() - button_last_change_ms < BUTTON_DEBOUNCE_MS) {
+    return;
+  }
+  button_pressed = pressed;
+  button_last_change_ms = HAL_GetTick();
+
+  // in manual mode each press toggles LED_BLINK
+  if (pressed && led_mode == LED_MODE_MANUAL) {
+    set_manual_led(!led_manual_on);
+  }
+}
+/**
+* @brief [LED] turn LED_BLINK ON (1) or OFF (0) in manual mode
+*/
+void set_manual_led(uint8_t on)
+{
+  led_manual_on = on;
+  HAL_GPIO_WritePin(LED_BLINK_GPIO_Port, LED_BLINK_Pin, on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
+
+/**
+* @brief [LED] send a text reply to the PC over USB
+*/
+void send_text(const char *text)
+{
+  CDC_Transmit_FS((uint8_t*)text, strlen(text));
+}
 /* USER CODE END 4 */
 
 /**
