@@ -79,6 +79,7 @@ const uint8_t COMMAND_LED_PWM[] = "ledpwm"; // [LED] LED_BLINK follows the PWM
 const uint8_t COMMAND_LED_MAN[] = "ledman"; // [LED] LED_BLINK in manual mode
 const uint8_t COMMAND_LED_ON[]  = "ledon";  // [LED] turn LED_BLINK ON
 const uint8_t COMMAND_LED_OFF[] = "ledoff"; // [LED] turn LED_BLINK OFF
+const uint8_t COMMAND_PWM_MAN[] = "pwmman"; // [PWMMAN] set the PWM period with the button
 // Buffer for command
 static uint8_t line_ready_buffer[LINE_BUFFER_SIZE]; // Stable buffer for main
 
@@ -108,6 +109,13 @@ static uint8_t led_manual_on = 0; // LED_BLINK state in manual mode
 const uint32_t BUTTON_DEBOUNCE_MS = 30;
 static uint8_t  button_pressed        = 0;
 static uint32_t button_last_change_ms = 0;
+
+// [PWMMAN] set the PWM period with the time the user button is held
+static uint8_t pwmman_waiting = 0; // 1 after the pwmman command until the button is released
+static uint8_t pwmman_measuring = 0; // 1 while the button is held and TIM2 counts
+// [PWMMAN] limits in ticks (0.1 ms): 0.125 s (8 Hz) to 2 s (0.5 Hz)
+const uint32_t PWMMAN_MIN_TICKS = 1250;
+const uint32_t PWMMAN_MAX_TICKS = 20000;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -130,6 +138,7 @@ void init_codec_and_play();
 void handle_button();
 void set_manual_led(uint8_t on);
 void send_text(const char *text);
+void pwmman_button(uint8_t pressed); // [PWMMAN] measure the press time with TIM2
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -356,6 +365,12 @@ void handle_new_line()
       send_text("ledoff needs manual mode, send ledman first\r\n");
     }
   }
+  // [PWMMAN] the next button press sets the PWM period
+  else if (memcmp(line_ready_buffer, COMMAND_PWM_MAN, sizeof(COMMAND_PWM_MAN)) == 0)
+  {
+    pwmman_waiting = 1;
+    send_text("hold the user button, the press time becomes the PWM period\r\n");
+  }
   else if (memcmp(line_ready_buffer, COMMAND_STOP, sizeof(COMMAND_STOP)) == 0)
   {
     go_to_stop();
@@ -503,6 +518,12 @@ void handle_button()
   button_pressed = pressed;
   button_last_change_ms = HAL_GetTick();
 
+    // [PWMMAN] after the pwmman command the button measures the time instead
+  if (pwmman_waiting) {
+    pwmman_button(pressed);
+    return;
+  }
+
   // in manual mode each press toggles LED_BLINK
   if (pressed && led_mode == LED_MODE_MANUAL) {
     set_manual_led(!led_manual_on);
@@ -523,6 +544,36 @@ void set_manual_led(uint8_t on)
 void send_text(const char *text)
 {
   CDC_Transmit_FS((uint8_t*)text, strlen(text));
+}
+/**
+* @brief [PWMMAN] start TIM2 when the button is pressed, read it when released
+*/
+void pwmman_button(uint8_t pressed)
+{
+  if (pressed) {
+    // count from 0, 1 tick = 0.1 ms like TIM10
+    __HAL_TIM_SET_COUNTER(&htim2, 0);
+    HAL_TIM_Base_Start(&htim2);
+    pwmman_measuring = 1;
+  }
+  else if (pwmman_measuring) {
+    uint32_t ticks = __HAL_TIM_GET_COUNTER(&htim2);
+    HAL_TIM_Base_Stop(&htim2);
+    pwmman_measuring = 0;
+    pwmman_waiting = 0;
+
+    // keep the period inside the limits of TIM10 and of the audio buffer
+    if (ticks < PWMMAN_MIN_TICKS) {
+      ticks = PWMMAN_MIN_TICKS;
+    }
+    if (ticks > PWMMAN_MAX_TICKS) {
+      ticks = PWMMAN_MAX_TICKS;
+    }
+
+    // the press time becomes the PWM period, used from the next TIM10 interrupt
+    pwm_period_ticks = ticks;
+    send_text("new PWM period set\r\n");
+  }
 }
 /* USER CODE END 4 */
 
