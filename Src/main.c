@@ -376,6 +376,9 @@ void handle_timer10(){
   //the timer counts from 0 to ARR included
   //N ticks need ARR=N-1
   __HAL_TIM_SET_AUTORELOAD(&htim10, (pwm_is_on ? on_ticks : off_ticks) -1);
+    // [PWM] restart the count from 0: if the main loop was late, the counter
+  // could already be past the new ARR and would run to 65535 (about 6.5 s)
+  __HAL_TIM_SET_COUNTER(&htim10, 0);
   HAL_GPIO_WritePin(LED_BLINK_GPIO_Port, LED_BLINK_Pin, pwm_is_on ? GPIO_PIN_SET : GPIO_PIN_RESET);
 }
 
