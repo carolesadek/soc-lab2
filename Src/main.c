@@ -453,6 +453,9 @@ void init_codec_and_play()
     buffer_audio[2 * i + 1] = 10000 * sin(2 * 3.14 * sin_freq * i / SAMPLING_RATE);
   }
   cs43l22_play(buffer_audio, 2 * (SAMPLING_RATE / sin_freq));
+  // [LOWPOW] the buffer never changes while playing 
+  //the half and end of buffer DMA interrupts are not needed and would only wake the CPU from sleep
+  __HAL_DMA_DISABLE_IT(hi2s3.hdmatx, DMA_IT_HT | DMA_IT_TC);
 }
 
 /**
