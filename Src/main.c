@@ -85,6 +85,7 @@ const uint8_t COMMAND_ACC_ON[]  = "accon";  // [ACC] start the accelerometer rea
 const uint8_t COMMAND_ACC_OFF[] = "accoff"; // [ACC] stop the readings and LEDs off
 const uint8_t COMMAND_MUTE[]   = "mute";   // [AUDIO] mute the sound
 const uint8_t COMMAND_UNMUTE[] = "unmute"; // [AUDIO] sound again
+const uint8_t COMMAND_STANDBY[] = "standby"; // [LOWPOW] go to standby mode
 // Buffer for command
 static uint8_t line_ready_buffer[LINE_BUFFER_SIZE]; // Stable buffer for main
 
@@ -160,6 +161,7 @@ void handle_timer11();
 void set_acc_leds(uint8_t x_on, uint8_t y_on, uint8_t z_on);
 // [AUDIO] sound that follows the PWM frequency
 void update_audio_frequency();
+void go_to_standby(); // [LOWPOW] standby mode
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -418,6 +420,11 @@ void handle_new_line()
   {
     acc_stop();
   }
+  // [LOWPOW] standby mode, the reset button wakes the board
+  else if (memcmp(line_ready_buffer, COMMAND_STANDBY, sizeof(COMMAND_STANDBY)) == 0)
+  {
+    go_to_standby();
+  }
   else if (memcmp(line_ready_buffer, COMMAND_STOP, sizeof(COMMAND_STOP)) == 0)
   {
     go_to_stop();
@@ -538,6 +545,22 @@ void go_to_stop()
   }
 
   send_text("woke up from stop mode\r\n");
+}
+
+/**
+* @brief [LOWPOW] go to standby mode, only the reset button wakes the board
+*/
+void go_to_standby()
+{
+  // [LOWPOW] reply before the USB clock stops
+  send_text("standby mode, press the reset button to wake up\r\n");
+  HAL_Delay(10);
+
+  // [LOWPOW] codec off, it is not powered down by standby
+  cs43l22_stop();
+
+  // [LOWPOW] wake-up is a reset
+  HAL_PWR_EnterSTANDBYMode();
 }
 /**
 * @brief [PWM] [ACC] called by the HAL when a timer reaches ARR (interrupt context)
