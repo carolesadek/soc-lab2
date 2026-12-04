@@ -481,7 +481,20 @@ void update_audio_frequency()
 */
 void go_to_stop()
 {
-  // TODO: Make sure all user LEDS are off
+  // [LOWPOW] reply before the USB clock stops
+  send_text("stop mode, press the user button to wake up\r\n");
+  HAL_Delay(10);
+
+  // [LOWPOW] stop TIM10 and TIM11 and clear their pending flags
+  //otherwise a timer interrupt still pending would end the stop mode
+  HAL_TIM_Base_Stop_IT(&htim10);
+  HAL_TIM_Base_Stop_IT(&htim11);
+  isr_flags &= ~(ISR_FLAG_TIM10 | ISR_FLAG_TIM11);
+
+  // [LOWPOW] all user LEDs off
+  HAL_GPIO_WritePin(LED_BLINK_GPIO_Port, LED_BLINK_Pin, GPIO_PIN_RESET);
+  set_acc_leds(0, 0, 0);
+
   // To avoid noise during stop mode
   cs43l22_stop();
 
@@ -501,10 +514,30 @@ void go_to_stop()
   SystemClock_Config();
   HAL_ResumeTick();
 
+  // [LOWPOW] the wake-up press is not a normal button press
+  button_pressed = 1;
+  button_last_change_ms = HAL_GetTick();
+  isr_flags &= ~ISR_FLAG_BUTTON;
+
   // Required otherwise the audio wont work after wakeup
   MX_I2S3_Init();
 
   init_codec_and_play();
+  // [LOWPOW] keep the mute state
+  if (audio_muted) {
+    cs43l22_mute();
+  }
+
+  // [LOWPOW] restore timers and LED_BLINK as before stop
+  HAL_TIM_Base_Start_IT(&htim10);
+  if (acc_enabled) {
+    HAL_TIM_Base_Start_IT(&htim11);
+  }
+  if (led_mode == LED_MODE_MANUAL) {
+    set_manual_led(led_manual_on);
+  }
+
+  send_text("woke up from stop mode\r\n");
 }
 /**
 * @brief [PWM] [ACC] called by the HAL when a timer reaches ARR (interrupt context)
