@@ -83,6 +83,8 @@ const uint8_t COMMAND_LED_OFF[] = "ledoff"; // [LED] turn LED_BLINK OFF
 const uint8_t COMMAND_PWM_MAN[] = "pwmman"; // [PWMMAN] set the PWM period with the button
 const uint8_t COMMAND_ACC_ON[]  = "accon";  // [ACC] start the accelerometer readings
 const uint8_t COMMAND_ACC_OFF[] = "accoff"; // [ACC] stop the readings and LEDs off
+const uint8_t COMMAND_MUTE[]   = "mute";   // [AUDIO] mute the sound
+const uint8_t COMMAND_UNMUTE[] = "unmute"; // [AUDIO] sound again
 // Buffer for command
 static uint8_t line_ready_buffer[LINE_BUFFER_SIZE]; // Stable buffer for main
 
@@ -123,6 +125,11 @@ const uint32_t PWMMAN_MAX_TICKS = 20000;
 // [ACC] accelerometer read every 10 ms with TIM11
 static uint8_t acc_ready   = 0; // 1 if the sensor answered at startup
 static uint8_t acc_enabled = 0; // 1 between accon and accoff
+
+// [AUDIO] sine frequency, 1000 x the PWM frequency (1 Hz -> 1000 Hz)
+//starts at 1000 Hz
+static uint32_t sin_freq = FAST_SIN_FREQ;
+static uint8_t audio_muted = 0; // 1 after mute, 0 after unmute
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -151,6 +158,8 @@ void acc_start();
 void acc_stop();
 void handle_timer11();
 void set_acc_leds(uint8_t x_on, uint8_t y_on, uint8_t z_on);
+// [AUDIO] sound that follows the PWM frequency
+void update_audio_frequency();
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -196,7 +205,8 @@ int main(void)
   MX_TIM10_Init();
   MX_TIM11_Init();
   /* USER CODE BEGIN 2 */
-
+  // [AUDIO] start the sound at startup
+  init_codec_and_play();
   // [PWM] start TIM10 with its update interrupt
     HAL_TIM_Base_Start_IT(&htim10);
 
@@ -412,6 +422,18 @@ void handle_new_line()
   {
     go_to_stop();
   }
+  // [AUDIO] silence the codec, the DMA keeps running
+  else if (memcmp(line_ready_buffer, COMMAND_MUTE, sizeof(COMMAND_MUTE)) == 0)
+  {
+    audio_muted = 1;
+    cs43l22_mute();
+  }
+  // [AUDIO] sound again
+  else if (memcmp(line_ready_buffer, COMMAND_UNMUTE, sizeof(COMMAND_UNMUTE)) == 0)
+  {
+    audio_muted = 0;
+    cs43l22_unmute();
+  }
 
   else
   {
@@ -424,12 +446,30 @@ void init_codec_and_play()
 {
   cs43l22_init();
   // sine signal
-  for(int i = 0; i < AUDIO_BUFFER_LENGTH;i++)
+  // [AUDIO] using sin_freq (1000 x PWM frequency) instead of SLOW_SIN_FREQ
+  for(int i = 0; i < SAMPLING_RATE / sin_freq;i++)
   {
-    buffer_audio[2 * i] = 10000 * sin(2 * 3.14 * SLOW_SIN_FREQ * i / SAMPLING_RATE);
-    buffer_audio[2 * i + 1] = 10000 * sin(2 * 3.14 * SLOW_SIN_FREQ * i / SAMPLING_RATE);
+    buffer_audio[2 * i] = 10000 * sin(2 * 3.14 * sin_freq * i / SAMPLING_RATE);
+    buffer_audio[2 * i + 1] = 10000 * sin(2 * 3.14 * sin_freq * i / SAMPLING_RATE);
   }
-  cs43l22_play(buffer_audio, 2 * AUDIO_BUFFER_LENGTH);
+  cs43l22_play(buffer_audio, 2 * (SAMPLING_RATE / sin_freq));
+}
+
+/**
+* @brief [AUDIO] restart the sound at 1000 x the PWM frequency
+*/
+void update_audio_frequency()
+{
+  // PWM frequency = 10000 / pwm_period_ticks, so 1000 x PWM = 10000000 / pwm_period_ticks
+  sin_freq = 10000000 / pwm_period_ticks;
+  // stop the codec, then init and play again
+  cs43l22_stop();
+  init_codec_and_play();
+  // restarting the codec turns the sound back on
+  //keep it silent if mute was sent
+  if (audio_muted) {
+    cs43l22_mute();
+  }
 }
 
 /**
@@ -512,6 +552,7 @@ void change_freq()
   }
   // handle_timer10 uses the new period to compute the next ARR
   pwm_period_ticks = PWM_PERIODS[pwm_freq_index];
+  update_audio_frequency(); // [AUDIO] the sound follows the new PWM frequency
 }
 /**
 * @brief [PWM] go to the next duty cycle: 50% -> 75% -> 25% -> 50%...
@@ -614,6 +655,7 @@ void pwmman_button(uint8_t pressed)
     // the press time becomes the PWM period, used from the next TIM10 interrupt
     pwm_period_ticks = ticks;
     send_text("new PWM period set\r\n");
+    update_audio_frequency(); // [AUDIO] the sound follows the new PWM frequency
   }
 }
 /**
