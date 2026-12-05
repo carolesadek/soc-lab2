@@ -543,6 +543,10 @@ void go_to_stop()
   if (led_mode == LED_MODE_MANUAL) {
     set_manual_led(led_manual_on);
   }
+  // [LOWPOW] pwm mode: LED back to the phase TIM10 was in
+  else {
+    HAL_GPIO_WritePin(LED_BLINK_GPIO_Port, LED_BLINK_Pin, pwm_is_on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+  }
 
   send_text("woke up from stop mode\r\n");
 }
